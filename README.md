@@ -1,158 +1,121 @@
 # main.py
-
-import time
 import asyncio
+from datetime import datetime
 from pyrogram import Client, filters
-from pyrogram.errors import FloodWait
-from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, Message
+from pyrogram.enums import ChatType
+from config import API_ID, API_HASH, SESSION_NAME, DEVICE_NAME, UPDATE_DELAY
 
-# وارد کردن تنظیمات از فایل config.py
-try:
-    from config import API_ID, API_HASH, SESSION_NAME, DEVICE_NAME, UPDATE_DELAY
-except ImportError:
-    print("❌ خطای پیکربندی: فایل config.py را بررسی و مقادیر API_ID و API_HASH را وارد کنید.")
-    exit(1)
+# --- متغیرهای سراسری برای کنترل وظیفه ساعت ---
+time_update_task: asyncio.Task = None
+is_clock_enabled = False
 
-
-# --- متغیرهای سراسری ---
-clock_enabled = False
-clock_task = None  # برای نگهداری تسک حلقه به‌روزرسانی
-
-# --- مقداردهی اولیه کلاینت ---
-# نام دستگاه (Device Name) هنگام ورود برای تلگرام مشخص می‌شود
+# --- تعریف کلاینت (سلف‌بات) ---
 app = Client(
-    SESSION_NAME, 
-    api_id=API_ID, 
+    SESSION_NAME,
+    api_id=API_ID,
     api_hash=API_HASH,
     device_model=DEVICE_NAME,
-    app_version="SelfFree Bot v1.0",
-    lang_code="fa"
+    app_version="SelfFree V1.0",
+    # تنظیمات زبان و ... برای نمایش پیام‌های Pyrogram در ترمینال
+    lang_code="fa",
+    system_lang_code="fa"
 )
 
-# --- تابع حلقه به‌روزرسانی ساعت ---
-
-async def update_name_loop(client):
-    """حلقه اصلی برای به‌روزرسانی نام پروفایل با ساعت فعلی."""
-    global clock_enabled
-    
-    while clock_enabled:
+# --- تابع به‌روزرسانی نام با ساعت ---
+async def update_time_loop():
+    """یک لوپ بی‌نهایت برای به‌روزرسانی نام پروفایل با ساعت."""
+    global is_clock_enabled
+    while is_clock_enabled:
         try:
-            # فرمت ساعت: HH:MM (ساعت:دقیقه)
-            current_time = time.strftime("%H:%M") 
-            # نام جدید برای پروفایل
-            new_name = f"⏰ {current_time}"
-
-            # به‌روزرسانی نام پروفایل
-            await client.update_profile(first_name=new_name)
-            print(f"Name updated to: {new_name}")
-
-            # صبر کردن تا نوبت به‌روزرسانی بعدی
-            await asyncio.sleep(UPDATE_DELAY)
-
-        except FloodWait as e:
-            # در صورت دریافت FloodWait، به مدت زمان مشخص شده صبر می‌کند
-            print(f"🚨 FloodWait: Waiting for {e.value} seconds.")
-            await asyncio.sleep(e.value + 5)
-        except Exception as e:
-            print(f"❌ An error occurred during name update: {e}")
-            await asyncio.sleep(10)
-
-
-# --- هندلرهای پیام و فرمان‌ها ---
-
-@app.on_message(filters.me & filters.command("start", prefixes="/"))
-async def start_handler(client, message):
-    """هندلر فرمان /start (برای نمایش اولیه هنگام شروع چت با سلف)"""
-    
-    # دکمه درخواستی کاربر: "فعالسازی سلف"
-    keyboard = InlineKeyboardMarkup([
-        [InlineKeyboardButton("✅ فعالسازی سلف", callback_data="activate_self")]
-    ])
-    
-    # متن خوش‌آمدگویی
-    welcome_text = (
-        "با سلام 🖐 👋\n"
-        "به ربات سلف خوش آمدی ❤️\n"
-        "لحظه‌های خوبی برای شما آرزومندیم 🌹 💐"
-    )
-    
-    # ارسال پیام با دکمه
-    await message.edit(
-        welcome_text,
-        reply_markup=keyboard
-    )
-    
-    # پیام ورود موفق
-    # در واقع Pyrogram لاگین را در ترمینال انجام می‌دهد. ما در اینجا نتیجه نهایی را نمایش می‌دهیم.
-    await client.send_message(
-        message.chat.id,
-        f"**تبریک 🫡✍️ ورود موفق آمیز 🌍✅️**\n\n"
-        f"**نام دستگاه سلف:** `{DEVICE_NAME}`\n"
-        f"برای دیدن راهنما، `.راهنما` را تایپ کنید."
-    )
-
-
-@app.on_message(filters.me & filters.regex(r"^\.راهنما$"))
-async def help_command(client, message):
-    """هندلر فرمان .راهنما"""
-    
-    help_text = (
-        "**پنل راهنما 👋✍️**\n\n"
-        "**.ساعت روشن** (فعال کردن ساعت در نام)\n"
-        "**.ساعت خاموش** (خاموش کردن ساعت)"
-    )
-    
-    await message.edit(help_text)
-
-
-@app.on_message(filters.me & filters.regex(r"^\.ساعت روشن$"))
-async def enable_clock(client, message):
-    """هندلر برای روشن کردن قابلیت ساعت."""
-    global clock_enabled, clock_task
-    
-    if not clock_enabled:
-        clock_enabled = True
-        
-        # اگر تسک قبلی وجود داشت (اما غیرفعال بود)، آن را کنسل می‌کنیم (البته در حالت عادی نباید باشد)
-        if clock_task:
-            clock_task.cancel()
-        
-        # شروع حلقه به‌روزرسانی در پس‌زمینه
-        # asyncio.create_task برای اجرای یک کوروتین در پس‌زمینه استفاده می‌شود
-        clock_task = asyncio.create_task(update_name_loop(client))
-        
-        await message.edit("✅ **قابلیت ساعت روشن شد.**\nنام کاربری شما هر ۱ دقیقه به‌روزرسانی می‌شود.")
-    else:
-        await message.edit("⏳ **قابلیت ساعت از قبل روشن است.**")
-
-
-@app.on_message(filters.me & filters.regex(r"^\.ساعت خاموش$"))
-async def disable_clock(client, message):
-    """هندلر برای خاموش کردن قابلیت ساعت."""
-    global clock_enabled, clock_task
-    
-    if clock_enabled:
-        clock_enabled = False
-        
-        # تلاش برای کنسل کردن تسک در حال اجرا
-        if clock_task:
-            clock_task.cancel()
-            clock_task = None
+            current_time = datetime.now().strftime("%H:%M")
+            # نام پروفایل فقط در فیلد first_name قابل به‌روزرسانی است
+            new_name = f"👤 | {current_time}"
             
-        # برگرداندن نام به حالت قبل از ساعت (اختیاری: برای اینکه نام ساعت دار نماند)
-        me = await client.get_me()
-        await client.update_profile(first_name=me.first_name)
+            # دریافت اطلاعات فعلی کاربر
+            me = await app.get_me()
+            
+            # به‌روزرسانی نام فقط در صورتی که تغییر کرده باشد
+            if me.first_name != new_name:
+                await app.update_profile(
+                    first_name=new_name,
+                    last_name=me.last_name,  # حفظ نام خانوادگی موجود
+                    bio=me.bio  # حفظ بیوگرافی موجود
+                )
+                print(f"Name updated to: {new_name}")
+            
+        except Exception as e:
+            print(f"Error during time update: {e}")
+            
+        await asyncio.sleep(UPDATE_DELAY)
+
+# --- پیام‌های تعاملی ورود (نمایش در ترمینال در اجرای اول) ---
+# این بخش به صورت تعاملی توسط Pyrogram مدیریت می‌شود و نیازی به کدنویسی ندارد.
+# پیام‌های "تبریک 🫡✍️ ورود موفق آمیز 🌍✅️" در ترمینال نمایش داده می‌شود.
+
+# --- ۱. هندلر دستور /start ---
+# این دستور صرفاً برای چک کردن وضعیت پس از ورود است.
+@app.on_message(filters.command("start") & filters.private & filters.me)
+async def start_handler(client, message):
+    # اگر bot_token استفاده می‌شد، می‌توانستیم دکمه بسازیم.
+    # در اینجا، چون سلف‌بات است و دکمه ورود نیاز نیست، فقط یک پیام وضعیت می‌دهیم.
+    await message.edit_text(
+        "با سلام 🖐 👋 \nبه ربات سلف خوش آمدی ❤️ \nلحظه های خوبی برای شما آرزو مندیم 🌹 💐\n\n**ربات سلف فعال است.**\nاز دستورات با پیشوند `.` استفاده کنید."
+    )
+
+# --- ۲. هندلر .راهنما ---
+@app.on_message(filters.command("راهنما", prefixes=".") & filters.me)
+async def help_handler(client, message):
+    await message.edit_text(
+        "پنل راهنما 👋✍️\n"
+        "**.ساعت روشن**: فعال کردن به‌روزرسانی نام پروفایل با ساعت فعلی (HH:MM)\n"
+        "**.ساعت خاموش**: خاموش کردن به‌روزرسانی ساعت"
+    )
+
+# --- ۳. هندلر .ساعت روشن ---
+@app.on_message(filters.command("ساعت روشن", prefixes=".") & filters.me)
+async def enable_clock_handler(client, message):
+    global time_update_task, is_clock_enabled
+
+    if is_clock_enabled:
+        await message.edit_text("ساعت قبلاً فعال شده است.")
+        return
+
+    is_clock_enabled = True
+    # ساخت و اجرای لوپ ساعت به صورت یک وظیفه پس‌زمینه
+    time_update_task = asyncio.create_task(update_time_loop())
+    
+    await message.edit_text("ساعت در نام پروفایل **فعال** شد. ✅")
+
+# --- ۴. هندلر .ساعت خاموش ---
+@app.on_message(filters.command("ساعت خاموش", prefixes=".") & filters.me)
+async def disable_clock_handler(client, message):
+    global time_update_task, is_clock_enabled
+    
+    if not is_clock_enabled:
+        await message.edit_text("ساعت از قبل خاموش است.")
+        return
+
+    is_clock_enabled = False
+    
+    # لغو وظیفه در حال اجرا
+    if time_update_task:
+        time_update_task.cancel()
+        time_update_task = None
+    
+    # بازیابی نام پروفایل به حالت اولیه (اختیاری)
+    try:
+        me = await app.get_me()
+        # نام را به حالت بدون ساعت برمی‌گردانیم (مثلاً فقط نام اصلی)
+        original_name = me.first_name.split('|')[0].strip() if '|' in me.first_name else me.first_name
         
-        await message.edit("❌ **قابلیت ساعت خاموش شد.**")
-    else:
-        await message.edit("🕰️ **قابلیت ساعت از قبل خاموش است.**")
+        await app.update_profile(first_name=original_name)
+    except Exception as e:
+        print(f"Error restoring name: {e}")
+        
+    await message.edit_text("ساعت در نام پروفایل **غیرفعال** شد. ❌")
 
 
-# --- اجرای برنامه ---
+# --- اجرای سلف‌بات ---
 if __name__ == "__main__":
-    print(f"Self-Bot ({DEVICE_NAME}) is starting...")
-    
-    # Pyrogram در اولین اجرا به‌صورت خودکار و تعاملی از طریق ترمینال، 
-    # شماره تلفن، کد تایید و رمز دومرحله‌ای را از کاربر می‌گیرد.
-    
+    print("SelfBot starting... Please follow the instructions in the terminal for login.")
     app.run()
